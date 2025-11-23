@@ -1,0 +1,116 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: yahoo_redis
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - yahoo_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build: .
+    container_name: yahoo_app
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./.env:/app/.env
+    environment:
+      - CACHE_HOST=redis
+      - CACHE_PORT=6379
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - yahoo_network
+    stdin_open: true
+    tty: true
+
+  # --- Hadoop Ecosystem (Task 3) ---
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: always
+    ports:
+      - 9870:9870
+      - 9000:9000
+    volumes:
+      - hadoop_namenode:/hadoop/dfs/name
+    environment:
+      - CLUSTER_NAME=test
+      - HDFS_CONF_dfs_permissions_enabled=false
+    env_file:
+      - ./config/hadoop.env
+    networks:
+      - yahoo_network
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    restart: always
+    volumes:
+      - hadoop_datanode:/hadoop/dfs/data
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+      - HDFS_CONF_dfs_permissions_enabled=false
+    env_file:
+      - ./config/hadoop.env
+    depends_on:
+      - namenode
+    networks:
+      - yahoo_network
+
+  resourcemanager:
+    image: bde2020/hadoop-resourcemanager:2.0.0-hadoop3.2.1-java8
+    container_name: resourcemanager
+    restart: always
+    environment:
+      - SERVICE_PRECONDITION=namenode:9000 namenode:9870 datanode:9864
+    env_file:
+      - ./config/hadoop.env
+    depends_on:
+      - namenode
+      - datanode
+    networks:
+      - yahoo_network
+
+  analysis_service:
+    build: 
+      context: .
+      dockerfile: analysis/Dockerfile
+    container_name: analysis_service
+    volumes:
+      - ./data:/app/data
+      - ./analysis/scripts:/app/scripts
+      - ./analysis/pig:/app/pig_scripts
+      - ./analysis/output:/app/output
+    environment:
+      - SQLITE_DB_PATH=/app/data/results_exp1.db
+    depends_on:
+      - namenode
+      - datanode
+      - resourcemanager
+    networks:
+      - yahoo_network
+    command: /bin/bash -c "/app/run_analysis.sh"
+
+volumes:
+  redis_data:
+  hadoop_namenode:
+  hadoop_datanode:
+
+networks:
+  yahoo_network:
+    driver: bridge
